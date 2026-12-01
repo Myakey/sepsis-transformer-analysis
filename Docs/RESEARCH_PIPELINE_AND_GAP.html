@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Research pipeline and research gap</title>
+<style>
+@page { size: A4 landscape; margin: 12mm 12mm 12mm 12mm; }
+body { font-family: "Liberation Sans", Arial, sans-serif; font-size: 9.3pt; color: #1a1a1a; line-height: 1.35; margin: 0; }
+h1 { font-size: 17pt; color: #1F3A5F; margin: 0 0 2pt 0; }
+h2 { font-size: 12.5pt; color: #1F3A5F; margin: 10pt 0 5pt 0; border-bottom: 1px solid #c9d3df; padding-bottom: 2pt; }
+.sub { color: #555; margin: 0 0 6pt 0; }
+.flow { display: flex; gap: 5pt; align-items: stretch; }
+.stage { flex: 1; border: 1.2px solid #1F3A5F; border-radius: 5px; padding: 5pt 6pt; background: #f3f6fa; position: relative; }
+.stage h3 { font-size: 9.6pt; margin: 0 0 3pt 0; color: #1F3A5F; }
+.stage .fold { display: inline-block; font-size: 7.6pt; background: #1F3A5F; color: #fff; border-radius: 3px; padding: 0 4pt; margin-bottom: 3pt; }
+.stage ul { margin: 0; padding-left: 11pt; font-size: 8.4pt; }
+.stage li { margin-bottom: 1.5pt; }
+.arrow { align-self: center; color: #1F3A5F; font-size: 14pt; font-weight: bold; }
+.res { margin-top: 3pt; font-size: 8.2pt; background: #fff; border-left: 3px solid #2e7d32; padding: 2pt 4pt; }
+.next { border-style: dashed; background: #fffbea; border-color: #b58900; }
+.next h3 { color: #8a6d00; }
+.legend { font-size: 8pt; color: #555; margin-top: 4pt; }
+table { border-collapse: collapse; width: 100%; font-size: 8.3pt; }
+th { background: #1F3A5F; color: #fff; text-align: left; padding: 3pt 4pt; vertical-align: bottom; }
+td { border: 1px solid #c9d3df; padding: 3pt 4pt; vertical-align: top; }
+tr.ours td { background: #e8f2e6; font-weight: 600; }
+.y { color: #2e7d32; font-weight: bold; } .n { color: #b3261e; font-weight: bold; } .p { color: #8a6d00; font-weight: bold; }
+.box2 { page-break-inside: avoid; break-inside: avoid; display: flex; gap: 8pt; margin-top: 6pt; }
+.box2 > div { flex: 1; border: 1px solid #c9d3df; border-radius: 5px; padding: 5pt 7pt; background: #fafbfc; }
+.box2 h3 { margin: 0 0 3pt 0; font-size: 10pt; color: #1F3A5F; }
+.box2 ul, .box2 ol { margin: 0; padding-left: 13pt; }
+.note { font-size: 7.8pt; color: #555; margin-top: 4pt; }
+.pb { page-break-before: always; }
+</style></head><body>
+
+<h1>Does attention track severity? Research pipeline and research gap</h1>
+<p class="sub">MIMIC-IV v3.1 · causally masked Transformer (NAVI) forecasting Sepsis-3 onset at t+1, t+3, t+6 h · status 25 November 2026 · every number below comes from a completed run</p>
+
+<h2>1 · Research pipeline</h2>
+<div class="flow">
+  <div class="stage"><span class="fold">MIMIC-IV</span><h3>1. Cohort and labels</h3>
+    <ul><li>74,704 ICU stays, 56,075 patients, hourly rows</li><li>Label = 1 if Sepsis-3 onset is 0–6 h ahead; rows after onset dropped</li><li>36 vitals and labs + 5 statics; forward-fill and GRU-D decay; no backward fill</li><li>SOFA and onset columns never used as inputs</li></ul></div>
+  <div class="arrow">›</div>
+  <div class="stage"><span class="fold">split once, frozen</span><h3>2. Data split</h3>
+    <ul><li>By patient and by time (hash-checked)</li><li>FIT (train) · VAL (tune) · LOC (explore) · CONF-A · CONF-B · EXT (final test)</li><li>Statistics and balancing on FIT only</li><li>Reserved folds locked in code; each opened once</li></ul></div>
+  <div class="arrow">›</div>
+  <div class="stage"><span class="fold">FIT → VAL</span><h3>3. Models</h3>
+    <ul><li>NAVI softmax × 5 seeds, matched sigmoid × 5 seeds</li><li>Controls: untrained (same initial weights) and label-shuffled networks</li><li>Baselines: LightGBM, GRU-D, LSTM, RWKV, KA-Transformer</li></ul>
+    <div class="res">0.806 ± 0.003 AUROC (VAL); beats LightGBM at every horizon</div></div>
+  <div class="arrow">›</div>
+  <div class="stage"><span class="fold">rule fixed in advance</span><h3>4. Gate and freeze</h3>
+    <ul><li>Gate: AUROC above LightGBM (CI) and AUPRC ≥ 3× base rate, both arms</li><li>Analysis plan frozen (sha256 stamp) before any attention analysis or reserved fold</li></ul>
+    <div class="res">Both arms pass; plan frozen 15 Nov</div></div>
+</div>
+<div style="height:6pt"></div>
+<div class="flow">
+  <div class="stage"><span class="fold">VAL</span><h3>5. Correlational test</h3>
+    <ul><li>Does attention follow SOFA? Per-stay regression with position, recency, density controls</li><li>Compared against control networks; 5-of-5-seed rule</li><li>Knockouts: does the model use attention?</li></ul>
+    <div class="res">Softmax: no head beyond controls (5/5 seeds). Removing attention costs 0.13–0.16 AUROC</div></div>
+  <div class="arrow">›</div>
+  <div class="stage"><span class="fold">LOC → CONF-A</span><h3>6. Causal test</h3>
+    <ul><li>Splice a matched severe hour vs a sham hour into a stay</li><li>Measure direct effect, common shift, severity-selective slope</li><li>Fixed on LOC, confirmed once on CONF-A</li></ul>
+    <div class="res">Direct response yes; severity-selective redistribution in 0 heads of 10 models</div></div>
+  <div class="arrow">›</div>
+  <div class="stage"><span class="fold">VAL → CONF-B</span><h3>7. Alternative explanations</h3>
+    <ul><li>Exact additive readout (VarTok), kernel, sigmoid attention</li><li>Scorecard: performance, sanity vs controls, deletion test, stability</li></ul>
+    <div class="res">No candidate passed on both folds</div></div>
+  <div class="arrow">›</div>
+  <div class="stage"><span class="fold">EXT · PhysioNet</span><h3>8. Final test</h3>
+    <ul><li>Untouched EXT fold, opened once</li><li>External: PhysioNet 2019 set A (same hospital), set B (Emory)</li></ul>
+    <div class="res">EXT 0.838–0.846; causal effects keep their sign. External 0.69–0.70</div></div>
+  <div class="arrow">›</div>
+  <div class="stage next"><span class="fold" style="background:#b58900">planned, ~2 GPU-h</span><h3>9. What does attention follow?</h3>
+    <ul><li>Recency · test-taking hours · vital-sign change · reassuring hours · which variables · agreement with Integrated Gradients · septic patients</li><li>One causal check (boost attention to the found part)</li><li>Then writing; next paper exploits the finding</li></ul></div>
+</div>
+<p class="legend">Fold tags show which data each step may touch. Green boxes are results already obtained. The dashed box is the last planned step; its list is fixed before running.</p>
+
+<h2 class="pb">2 · Research gap: published sepsis models and explainability studies</h2>
+<table>
+<tr><th style="width:12%">Study</th><th style="width:12%">Data</th><th style="width:15%">Task</th><th style="width:13%">Validation</th><th style="width:10%">AUROC</th><th style="width:7%">Accuracy</th><th style="width:15%">Explainability (XAI)</th><th style="width:16%">Gap this study addresses</th></tr>
+<tr><td>Desautels et al. 2016 (InSight)</td><td>MIMIC-III, Sepsis-3</td><td>Onset prediction from vitals</td><td>Internal; no external <sup>a</sup></td><td>0.88 at onset <sup>a</sup>; 0.78 at 4 h <sup>b</sup></td><td>—</td><td>Not reported here</td><td>Internal only</td></tr>
+<tr><td>Nemati et al. 2018 (AISE)</td><td>Emory + MIMIC-III; ~27k / ~42k patients</td><td>Hourly; onset 4–12 h ahead. <b>Excludes</b> onset &lt; 4 h and stays &lt; 8 h or &gt; 20 days</td><td>Development + validation cohort; external <sup>a</sup></td><td>0.83–0.85</td><td>—</td><td>Presented as interpretable (title)</td><td>Easier cohort; explanation not tested against controls in this table</td></tr>
+<tr><td>Scherpf et al. 2019</td><td>MIMIC-III, older definition</td><td>GRU, 3 h ahead</td><td>Internal; no external <sup>a</sup></td><td>0.81 <sup>a</sup></td><td>—</td><td>Not reported here</td><td>Internal only</td></tr>
+<tr><td>Moor et al. 2021 (MGP-TCN)</td><td>MIMIC-III, Sepsis-3</td><td>Onset prediction</td><td>Internal; code and data released <sup>a</sup></td><td>0.91 at onset <sup>a</sup></td><td>—</td><td>Not reported here</td><td>Internal only</td></tr>
+<tr><td>Moor et al., multi-site (preprint 2021, publ. 2023)</td><td>5 ICU databases, 3 countries, 156,309 stays</td><td>Hourly Sepsis-3; self-attention model</td><td>Internal + across databases</td><td>0.847 internal; 0.761 external</td><td>—</td><td>Not reported here</td><td>Closest comparison; does not test whether its attention means anything</td></tr>
+<tr><td>Zhu et al. 2025 (KA-Transformer)</td><td>PhysioNet → MIMIC-IV</td><td><b>One prediction per patient</b>; ICU length of stay as input</td><td>Internal</td><td>0.962 / 0.944 / 0.984 (1 / 6 / 12 h)</td><td>92–96%</td><td>SHAP: length of stay is the top feature</td><td>Different, easier task. Under our hourly protocol the same architecture: <b>0.807</b></td></tr>
+<tr><td>Epic Sepsis Model (Wong 2021; Kamran 2024)</td><td>Michigan Medicine, all inpatients</td><td>Commercial, deployed widely</td><td>Independent hospital</td><td>0.63; <b>0.47</b> before treatment started</td><td>—</td><td>—</td><td>Shows the cost of weak validation</td></tr>
+<tr><td>Jain &amp; Wallace 2019</td><td>Text tasks, incl. MIMIC notes</td><td>Classification; one attention layer</td><td>—</td><td>—</td><td>—</td><td>Attention vs other importance measures</td><td>Text, not clinical time series; correlational only</td></tr>
+<tr><td>Adebayo et al. 2018</td><td>Images</td><td>Saliency maps</td><td>—</td><td>—</td><td>—</td><td>Randomisation sanity checks</td><td>Not applied to clinical time series</td></tr>
+<tr><td>Ismail et al. 2020</td><td>Synthetic time series</td><td>Saliency benchmark</td><td>—</td><td>—</td><td>—</td><td>Many saliency methods fail on time series</td><td>Synthetic data; no causal tests</td></tr>
+<tr class="ours"><td>Ours (NAVI)</td><td>MIMIC-IV, 74,704 stays + PhysioNet 2019 A/B</td><td>Every ICU hour from hour 1, 1–6 h ahead; <b>keeps</b> early-onset patients (51% of septic stays)</td><td>Split by patient and time; tuning fold separate; untouched test fold once; external test</td><td>0.806 VAL; <b>0.84</b> untouched; 0.69–0.70 external</td><td>0.96–0.98 <sup>c</sup></td><td>Attention tested against control networks, by intervention, by deletion; 3 alternatives scored</td><td>—</td></tr>
+</table>
+<p class="note"><sup>a</sup> As listed in the systematic review by Moor et al. 2021 (Front Med 8:607952), which found that about 80% of 22 ICU studies used cross-validation and only 3 validated externally. <sup>b</sup> As cited by Shashikumar et al. 2019 (arXiv:1908.04759). <sup>c</sup> Accuracy is misleading at a 1% positive rate: always predicting "no sepsis" scores 0.989–0.991, higher than any model. "Not reported here": not assessed for this table, not a claim that the study has no explanation method. Published AUROCs are not directly comparable: definitions, cohorts, horizons and splits differ.</p>
+
+<h2 class="pb">3 · Summary for the lecturer</h2>
+<div class="box2">
+  <div><h3>Is it competitive?</h3>
+    <ul><li><b>Yes, under a strict protocol.</b> 0.84 on untouched data matches the closest hourly Sepsis-3 studies (0.83–0.85) on a harder task that keeps early-onset patients.</li>
+    <li>Beats LightGBM, GRU-D and LSTM; level with the KA architecture.</li>
+    <li><b>Not the single best:</b> an RWKV model is 0.010 higher on VAL, reported openly.</li>
+    <li>Weak spot: external drop to 0.69–0.70, larger than the multi-site study's.</li></ul></div>
+  <div><h3>Where is the gap?</h3>
+    <ul><li>Sepsis models report accuracy; few test whether their explanations mean anything.</li>
+    <li>Explainability tests exist for text, images and synthetic data, not for a clinical time-series Transformer.</li>
+    <li>Most studies use cross-validation on one dataset; few use a frozen plan or untouched test data.</li></ul></div>
+  <div><h3>Contribution</h3>
+    <ol><li>A competitive sepsis Transformer under a leak-free protocol, with external validation.</li>
+    <li>Evidence that its attention does not track severity beyond untrained and label-shuffled networks, confirmed by intervention on held-out data.</li>
+    <li>A reusable test protocol for clinical attention: frozen plan, control networks, sham interventions, deletion tests.</li></ol></div>
+</div>
+
+<p class="note">References: Desautels et al., JMIR Med Inform 2016;4:e28 · Nemati et al., Crit Care Med 2018;46:547–553 · Scherpf et al., Comput Biol Med 2019;113:103395 · Moor et al., Front Med 2021;8:607952 · Moor et al., arXiv:2107.05230 · Zhu et al., Discover Applied Sciences 2025 · Wong et al., JAMA Intern Med 2021;181:1065–1070 · Kamran et al., NEJM AI 2024;1(3) · Jain &amp; Wallace, NAACL 2019 · Adebayo et al., NeurIPS 2018 · Ismail et al., NeurIPS 2020 · Shashikumar et al., arXiv:1908.04759.</p>
+</body></html>

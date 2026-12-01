@@ -1,0 +1,341 @@
+% =====================================================================================================
+%  Experiments: final draft (points-only outline for the manuscript)
+%  Does Attention Track Severity? Softmax vs Sigmoid Attention in a Sepsis-Forecasting Transformer
+%  Written 2026-12-01. Every number is copied from committed notebook outputs (00-06) or from
+%  Docs/RESULTS_SUMMARY.md and Docs/DECISIONS.md. Blanks (\blank) are filled from notebook 07
+%  using Docs/RESULTS_07_FILL_IN.md. Points only: the prose is yours.
+%  Compiles with pdflatex (Overleaf default).
+% =====================================================================================================
+\documentclass[10pt,a4paper]{article}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[margin=2cm]{geometry}
+\usepackage{lmodern}
+\usepackage{amsmath,booktabs,tabularx,array,enumitem,xcolor}
+\usepackage[hidelinks]{hyperref}
+\DeclareUnicodeCharacter{2212}{\ensuremath{-}}
+\DeclareUnicodeCharacter{00D7}{\ensuremath{\times}}
+\DeclareUnicodeCharacter{2265}{\ensuremath{\geq}}
+\DeclareUnicodeCharacter{2264}{\ensuremath{\leq}}
+\DeclareUnicodeCharacter{00B1}{\ensuremath{\pm}}
+\DeclareUnicodeCharacter{2192}{\ensuremath{\rightarrow}}
+\DeclareUnicodeCharacter{03BA}{\ensuremath{\kappa}}
+\DeclareUnicodeCharacter{03BB}{\ensuremath{\lambda}}
+\DeclareUnicodeCharacter{0394}{\ensuremath{\Delta}}
+\DeclareUnicodeCharacter{03C1}{\ensuremath{\rho}}
+\DeclareUnicodeCharacter{2248}{\ensuremath{\approx}}
+\DeclareUnicodeCharacter{00B2}{\ensuremath{^2}}
+\DeclareUnicodeCharacter{00B7}{\ensuremath{\cdot}}
+\setlist{itemsep=1pt,topsep=2pt,parsep=0pt,leftmargin=1.3em}
+\setlength{\parindent}{0pt}\setlength{\parskip}{4pt}
+\newcommand{\blank}{\underline{\hspace{1.1cm}}}
+\newcommand{\nb}[1]{\texttt{#1}}
+\newcommand{\MAIN}{\textcolor{blue!60!black}{\textbf{[main]}}}
+\newcommand{\APPX}{\textcolor{gray}{\textbf{[appendix]}}}
+\newcommand{\EXPL}{\textcolor{orange!70!black}{\textbf{[exploratory]}}}
+\newcommand{\WRITE}{\textcolor{green!45!black}{\textbf{Write:}}}
+\newcommand{\DONT}{\textcolor{red!70!black}{\textbf{Do not write:}}}
+\newcommand{\Q}{\textbf{Question.}}
+\newcommand{\D}{\textbf{Design.}}
+\newcommand{\R}{\textbf{Result.}}
+
+\title{\textbf{Experiments: final draft}\\[2pt]\large Points-only outline of Methods, Experiments and Results\\[2pt]\normalsize Does Attention Track Severity? Softmax vs Sigmoid Attention in a Sepsis-Forecasting Transformer}
+\author{Miaki (lead) \and outline prepared from the committed outputs of notebooks 00--06; 07 pending}
+\date{1 December 2026}
+
+\begin{document}
+\maketitle
+
+\section*{How to use this outline}
+\begin{itemize}
+  \item Points only; you write the prose. Each point carries its number and the notebook it comes from, so you never need to look anything up again.
+  \item \MAIN\ = main text, \APPX\ = appendix, \EXPL\ = exploratory (label it so wherever it appears). The split follows the defensibility memo.
+  \item Blanks \blank\ are filled from notebook \nb{07} with \nb{Docs/RESULTS\_07\_FILL\_IN.md} (same table order). Do not fill a blank from memory.
+  \item Story in one line: \emph{the model depends on its attention, but attention does not track SOFA severity beyond control networks; it tracks} \blank\ \emph{instead.}
+\end{itemize}
+
+% =====================================================================================================
+\section{Setup (Methods)}
+
+\subsection{Data and cohort}
+\begin{itemize}
+  \item MIMIC-IV v3.1, hourly ICU rows: 74{,}704 stays, 56{,}075 patients, 3{,}966{,}669 rows; positive rows 1.15\%.
+  \item 36 time-varying variables (vitals, blood gas, chemistry, haematology, GCS, urine output) plus age, hospital admission time, unit flags, sex.
+  \item Septic stays 11{,}731; onset before hour 12 in 65.3\%, before hour 4 in 51.3\%.
+  \item Analysis window: each stay's most recent 168 h (v3 setting; 96.0\% of stays scored from ICU hour 1). State that the \nb{01} header's 95.6\% is a typo (DECISIONS A36).
+  \item Data access: credentialed PhysioNet users only. \textbf{Before submission:} the credentialing statement (GAP P1).
+\end{itemize}
+
+\subsection{Label and horizons}
+\begin{itemize}
+  \item Label = 1 iff $0 \le$ hours to onset $\le 6$; every post-onset row dropped. Horizons $t{+}1$, $t{+}3$, $t{+}6$. AUROC = mean over horizons unless stated.
+  \item SOFA, suspicion and onset columns are never inputs: refused by a forbidden-column guard in \nb{config.py}; 00 tests 7--8.
+\end{itemize}
+
+\subsection{Folds and access discipline}
+\begin{itemize}
+  \item Frozen subject-exclusive chronological split (sha1 \nb{65441cff1a47}), loaded and fingerprinted, never rebuilt.
+  \item Subjects: FIT 33{,}057 · VAL 5{,}880 · LOC 6{,}340 · CONF-A 4{,}060 · CONF-B 4{,}167 · EXT 2{,}571. Stays FIT 45{,}685 / VAL 8{,}174.
+  \item Preprocessing statistics from FIT only; forward fill and time-since-measurement only (no backward fill).
+  \item \nb{FoldGuard} enforces the order: LOC (calibrate the causal battery) → \nb{LOC\_CHOICES.md} committed → CONF-A once → CONF-B once → EXT once (ledger closed). All reserved folds are now closed.
+\end{itemize}
+
+\subsection{Model (NAVI) and the two arms}
+\begin{itemize}
+  \item GRU-D input decay → clinical embedding (value, missingness, static pathways) + sinusoidal ICU-hour encoding → causally masked Transformer encoder → three horizon heads; auxiliary next-hour forecasting head (weight 0.05) during training.
+  \item Hyperparameters from v3's 30-trial Optuna search: $d{=}768$, 4 layers × 8 heads, FFN ×3, dropout 0.148, lr $2.53\times10^{-5}$, focal loss ($\gamma{=}1$), batch 32; up to 24 epochs, patience 8, top-5 checkpoint soup; 24.3 M parameters.
+  \item \textbf{Softmax arm} (v3 path) vs \textbf{sigmoid arm}: $a_{tj} = \sigma(z_{tj} - \log T_t)$, 2× warmup. Arm switched after construction, so both arms start from identical weights; 5 paired seeds (42, 1042, 2042, 3042, 4042).
+  \item Kernel (RBF) attention: \EXPL\ third variant, 3 seeds.
+\end{itemize}
+
+\subsection{Control networks (every attention claim is relative to these)}
+\begin{itemize}
+  \item \textbf{Untrained}: the same network at step 0 (\nb{init.pt}), one per trained model.
+  \item \textbf{Label-shuffled}: v3 protocol (labels permuted within FIT, 4 epochs, 30\% of FIT, auxiliary head on), one per arm; AUROC 0.47--0.53.
+  \item Beside the band, never in it: budget-matched and auxiliary-task-free shuffled controls.
+  \item Severity surrogates for the band: circular shift, donor stay, random projection.
+\end{itemize}
+
+\subsection{Baselines (performance context only)}
+\begin{itemize}
+  \item LightGBM (with ICU hour), KA-Transformer under our protocol, GRU-D, LSTM, RWKV-4-style; same folds and labels; 3-value learning-rate grid chosen on VAL, 3 seeds each. NAVI had 30 Optuna trials: say so next to the table.
+\end{itemize}
+
+\subsection{Pre-specification}
+\begin{itemize}
+  \item Analysis plan frozen 2026-11-15 in the repository (sha256 \nb{e7f926d3}...), before LOC/CONF/EXT were loaded.
+  \item Two logged changes, approved before CONF-A: P1 (random-key floor for constant-prediction models), P2 (DAS match rule).
+  \item Notebook \nb{07} has its own plan, fixed before it ran (\nb{Docs/PLAN\_07\_WHAT\_ATTENTION\_FOLLOWS.md}, sha256 recorded by the notebook).
+  \item Wording: ``pre-specified and frozen in a version-controlled repository; not registered externally''.
+\end{itemize}
+
+\subsection{Statistics}
+\begin{itemize}
+  \item Performance: stay-level bootstrap CIs (300 resamples); paired differences on identical rows; gate D1 = AUROC lower bound above LightGBM and AUPRC $\ge 3\times$ base rate, per arm and horizon.
+  \item Attention screen: per-stay within-stay standardised regression, DerSimonian--Laird pooling across stays; head passes if $|b| > \max(\text{band}, 0.05)$ with both CIs excluding 0 on DISCOVERY, and is confirmed on SCREEN.
+  \item Band = 95th percentile of $|b|$ over all heads of the control set. E = trained heads passing $-$ max(control heads passing).
+  \item Seed rule: PRESENT = $E>0$ in 5 of 5 seeds; ABSENT = $E\le 0$ in at least 4 of 5; otherwise seed-dependent. Report it as a decision rule \textbf{without a p-value} (seeds are not independent).
+  \item Causal: subject-level bootstrap (2{,}000); effects in SD of the base row's logits; same band logic; discovery on LOC, confirmation on CONF-A.
+\end{itemize}
+
+% =====================================================================================================
+\section{Experiments and results}
+
+\subsection*{E0 · Pipeline correctness (\nb{00}) \APPX}
+\begin{itemize}
+  \item \R\ 10/10 tests on synthetic data and 10/10 on real FIT/VAL: leakage, coverage, arm matching, softmax path identical to v3, sigmoid at initialisation, layer-1 placebo, forbidden columns and folds, balancing on FIT only, training, tracking.
+  \item Test record is on commit \nb{808b87d}; later core edits changed no reported number (DECISIONS A37).
+\end{itemize}
+
+\subsection*{E1 · Is the model good enough to analyse? (\nb{01}, \nb{02}, \nb{06}, EXT) \MAIN}
+\begin{itemize}
+  \item \Q\ Is NAVI competitive under a strict protocol, so that its attention is worth studying?
+  \item \R\ VAL, 5 seeds: softmax $0.8056 \pm 0.0032$, sigmoid $0.7985 \pm 0.0047$; gate D1 passed (softmax $+0.030/+0.042/+0.048$ over LightGBM; AUPRC lift ×5.7--5.9).
+  \item \R\ EXT (untouched, opened once): softmax 0.838--0.846, sigmoid 0.826--0.837; calibration slope 1.06--1.09; AUPRC lift ×7.4--9.1 (softmax). CONF-B (seed 42) about 0.833.
+  \item \R\ Benchmark (VAL, seed 42 differences): RWKV $+0.010\,[+0.005, +0.017]$ (3/3 seeds ahead); KA $+0.001\,[-0.006,+0.008]$; LSTM $-0.027$; GRU-D $-0.038$; LightGBM $-0.040\,[-0.051,-0.027]$.
+  \item \R\ Sigmoid $-$ softmax, paired: $-0.0071$ (SD 0.0038), behind in 5/5 seeds; warmup control $-0.0007$ to $+0.0010$.
+  \item \WRITE\ ``competitive under a strict protocol''; always show the full table with RWKV.
+  \item \DONT\ best model, state of the art, ``attention needed for performance'', any clinical utility. Precision is 6--9\% at the F1 threshold.
+\end{itemize}
+
+\subsection*{E2 · Lecturer-track questions (\nb{01}) \APPX}
+\begin{itemize}
+  \item Class balancing never helped: oversampling $-0.018$ (NAVI) and $-0.018$ (KA), SMOTE $-0.005$ (LightGBM).
+  \item Explicit ICU-hour input: $+0.0004\,[-0.003, +0.004]$; the model already knows the hour from its positional encoding.
+  \item By ICU hour ($t{+}6$): 0.66 (h 1--6), 0.67 (7--12), 0.72 (13--24), 0.77 (25--48), 0.87 (49--168), 0.94 (169+). Hours 1--6: early-onset (recognition) 0.69 vs late-onset (prediction) 0.64.
+  \item At a threshold: sensitivity 10--21\%, precision 6--9\%, accuracy 0.96--0.98, below the 0.989--0.991 of always predicting ``no sepsis''. This is why accuracy is not reported as a metric.
+\end{itemize}
+
+\subsection*{E3 · Transport to PhysioNet 2019 (\nb{01b}) \MAIN\ (short) + \APPX}
+\begin{itemize}
+  \item Reduced 33-feature models. MIMIC → set A 0.700, → set B 0.691; PhysioNet → MIMIC 0.653; A → B 0.796; B → A 0.775.
+  \item Calibration on external data: slope 0.70--0.73, calibration-in-the-large $-1.0$ to $-1.4$.
+  \item ICU hour alone predicts the PhysioNet label (0.66 A, 0.69 B) but not MIMIC's (0.48); measurement density alone gives 0.50--0.55 everywhere.
+  \item \WRITE\ set A (same hospital as MIMIC) drops as much as set B, so the shift comes mainly from cohort and label construction.
+\end{itemize}
+
+\subsection*{E4 · Does the model use attention at all? (\nb{03}, 6.2) \MAIN}
+\begin{itemize}
+  \item Zeroing attention costs 0.13--0.16 AUROC (softmax) and 0.08--0.10 (sigmoid), in every seed. Uniform rows with the same total cost 0.16--0.18 (softmax).
+  \item The sigmoid arm is ``alive'' in 5/5 seeds; total mass per layer 0.36--0.68, and it changes with how sick the window is.
+  \item S4 (LOC, seed 42): forcing $+2$ onto one hour's logit moves the $t{+}1$ logit by $\le 0.006$ SD (softmax; untrained 0.016) and $\le 0.021$ SD (sigmoid). Softmax renormalises (other weights $-0.11$ to $-0.14$); sigmoid does not (0.0000).
+  \item \WRITE\ the model depends on attention in aggregate, not on any single hour's weight.
+\end{itemize}
+
+\subsection*{E5 · Does attention follow severity? Correlational screen (\nb{03}) \MAIN\ --- the main result}
+\begin{itemize}
+  \item \D\ v3's 800 DISCOVERY + 800 SCREEN VAL stays; 24 query hours per stay (position $\ge 8$); DV = row-centred logit (softmax), uncentred log-weight (sigmoid).
+  \item \R\ \textbf{Softmax: E $= -8, -7, -8, -8, -8$ → ABSENT.} 0 of 32 heads pass in every seed; band 0.346; largest $|b_1| \approx 0.25$.
+  \item \R\ Same verdict with norm-weighted attention, the best single epoch, and the budget-matched and auxiliary-task-free controls.
+  \item \R\ Sigmoid, own DV: E $= 3, 2, 5, 4, 7$ → PRESENT. On the shared centred DV: E $= -4, -3, -1, 3, 4$ → seed-dependent.
+  \item \R\ Heterogeneity: median I² 0.96; for 88\% of softmax heads the 95\% prediction interval for a new stay includes 0.
+  \item \R\ Each SOFA component and $\Delta$SOFA: at most 1 softmax head beyond the threshold.
+  \item \R\ Set B (PhysioNet, one seed, partial-SOFA proxy) \EXPL: same direction (softmax $E=-7$, sigmoid $+3$): ``consistent with''.
+  \item \WRITE\ ``not distinguishable from untrained and label-shuffled networks''. The label-shuffled network itself has 7--8 passing heads, so the control is strong.
+  \item \DONT\ ``no association'', ``attention is meaningless'', ``trained = untrained'' (they differ in 24/32 heads, exploratory), named heads, a p-value for 5/5, ``sigmoid tracks severity'' without the DV qualifier.
+\end{itemize}
+
+\subsection*{E6 · Does attention follow severity? Interventions (\nb{04}) \MAIN\ (d, c, λ) + \APPX\ (IIA, arousal, EXT)}
+\begin{itemize}
+  \item \D\ Splice one hour's embedding from a matched severe donor vs a matched routine (sham) donor; 2{,}000 pairs per part; LOC → CONF-A; exact checks E1--E4 $= 0.0$ in every model.
+  \item \R\ Direct effect on the spliced hour: PRESENT in both arms (E softmax 15--20, sigmoid 8--18).
+  \item \R\ Common shift on the other hours (negative): PRESENT (softmax 8--13, sigmoid 2--5).
+  \item \R\ \textbf{Severity-selective redistribution λ: 0 heads in all 10 models → ABSENT} (sigmoid graded ``equivalent to zero'', softmax ``underpowered'').
+  \item \R\ Sigmoid κ $= 0.00, -0.08, -0.02, +0.05, -0.15$, every CI inside $\pm 0.25$: independent gates, no learned budget.
+  \item \R\ Effect of the splice on the prediction: $-0.084$ SD ($t{+}1$ logit).
+  \item \R\ \APPX\ High-level models (IIA): none supported (M0 $-0.037\,[-0.050,-0.024]$ at seed 42); report as inconclusive. DAS not run, by the pre-registered gate. Arousal slope: softmax ABSENT, sigmoid seed-dependent; placebo ABSENT.
+  \item \R\ \APPX\ EXT: every CONF-A-confirmed head kept its sign (all 10 models). Write ``same-sign replication'', not ``confirmed''.
+  \item \DONT\ ``the normaliser decides'', ``M0 confirmed/refuted'', arousal-biased competition as a theory.
+\end{itemize}
+
+\subsection*{E7 · Can another explanation layer fix it? (\nb{05}) \MAIN\ (one paragraph) + \APPX}
+\begin{itemize}
+  \item \D\ Candidates chosen mechanically from 03/04 by the pre-registered decision table: VarTok (exact additive readout), kernel attention, sigmoid attention. Scorecard: performance, sanity vs controls, deletion faithfulness, seed stability; VAL then CONF-B.
+  \item \R\ No candidate passed on both folds. VarTok: $-0.011$ AUROC on CONF-B (fails), sanity seed-dependent, stability 0.563. Kernel: 0 of 3 secondary items. Sigmoid: sanity PRESENT on both folds; deletion and stability fail.
+  \item \R\ Deletion, softmax raw attention (seed 42): removing the top-20\% attended hours changes the $t{+}6$ logit by $-0.143\,[-0.204,-0.090]$ vs $-0.028$ (random): \textbf{the predicted risk rises}. IG is the only method with positive comprehensiveness.
+  \item \WRITE\ ``a test of alternative explanation layers''; ``only the readout is additive''.
+  \item \DONT\ ``interpretable by design'' unqualified; ``attention is worse than random'' (the criterion is signed; see E8 for the unsigned test).
+\end{itemize}
+
+\subsection*{E8 · What does attention follow instead? (\nb{07}) \MAIN\ \EXPL}
+\begin{itemize}
+  \item \Q\ If not severity, what? At which level: architecture, inputs, or sepsis labels?
+  \item \D\ Same models, stays, (t, j) pairs and controls as E5. Nine properties of the key hour in one joint within-row model: recency, first hour, current hour, measurement density, lab draw, staleness, abnormality, hour-on-hour change, SOFA. Three bands: both controls / untrained only / label-shuffled only, which give levels L2 / L1 / L0. Plan fixed before the run.
+  \item \D\ Plus: variance explained per family; attention fingerprint; which variables; deletion with property rankings (signed and unsigned); agreement with IG; septic sample; intervention FLAG (a lab draw with no new value) vs VALUE (lab values +1 SD).
+  \item \R\ Softmax follows \blank\ (level \blank, toward \blank) and \blank\ (level \blank); severity in the joint model: \blank. Sigmoid: \blank.
+  \item \R\ The nine properties explain \blank\ of the within-row variation (untrained \blank); largest unique family \blank\ (\blank).
+  \item \R\ Fingerprint: attended hours are \blank\ SD more \blank; last 6 h get \blank× uniform; first hour \blank× (softmax) vs \blank× (sigmoid).
+  \item \R\ Unsigned deletion, attention $-$ random: \blank\ [\blank, \blank]; the risk rises in \blank\% of readouts; the best-matching property ranking is \blank.
+  \item \R\ ρ(attention, $|$IG$|$) $=$ \blank\ vs ρ(attention, IG) $=$ \blank.
+  \item \R\ Septic sample: \blank\ stays (\blank powered); verdicts \blank\ the main sample; near onset \blank.
+  \item \R\ Intervention: FLAG \blank\ (level \blank, heads toward/away \blank/\blank); VALUE \blank; $\Delta t{+}6$ logit from FLAG \blank.
+  \item \WRITE\ the sentence for each outcome exactly as in \nb{RESULTS\_07\_FILL\_IN.md}; ``exploratory, on VAL, with an internal subject-disjoint replication''.
+  \item \DONT\ ``confirmed''; clinical meaning of the attended hours; claims about properties with VIF $>10$ on their own.
+\end{itemize}
+
+% =====================================================================================================
+\section{Main tables (numbers final except Table 4)}
+
+\begin{table}[htbp]\centering\small
+\caption{Performance. VAL = validation fold (5 seeds for the arms, 3 for baselines); EXT = untouched fold, opened once.}
+\begin{tabular}{lrrr}
+\toprule
+Model & Params & AUROC, VAL & Diff. vs NAVI softmax, seed 42 [95\% CI] \\
+\midrule
+NAVI softmax & 24.3 M & $0.806 \pm 0.003$ & reference \\
+NAVI sigmoid & 24.3 M & $0.799 \pm 0.005$ & paired mean $-0.007$ \\
+RWKV-4-style & 13.7 M & $0.816 \pm 0.002$ & $+0.010\,[+0.005, +0.017]$ \\
+KA-Transformer (our protocol) & 12.6 M & 0.807 & $+0.001\,[-0.006, +0.008]$ \\
+LSTM & 4.3 M & $0.774 \pm 0.005$ & $-0.027\,[-0.041, -0.015]$ \\
+GRU-D & 0.9 M & $0.766 \pm 0.004$ & $-0.038\,[-0.049, -0.026]$ \\
+LightGBM (+ICU hour) & --- & 0.766 & $-0.040\,[-0.051, -0.027]$ \\
+\midrule
+\multicolumn{4}{l}{EXT: softmax 0.838--0.846 (slope 1.06--1.08); sigmoid 0.826--0.837 (slope 1.08--1.09).}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[htbp]\centering\small
+\caption{Does attention follow SOFA? E = trained heads beyond the band $-$ control heads, per seed.}
+\begin{tabular}{llll}
+\toprule
+Test & Softmax & Sigmoid & Source \\
+\midrule
+Correlational screen, primary DV & $-8,-7,-8,-8,-8$ ABSENT & $3,2,5,4,7$ PRESENT & \nb{03} \\
+Shared centred DV & $-8,-7,-8,-8,-8$ ABSENT & $-4,-3,-1,3,4$ seed-dep. & \nb{03} \\
+Attention zeroed ($\Delta$AUROC) & $-0.13$ to $-0.16$ & $-0.08$ to $-0.10$ & \nb{03} \\
+Direct effect $d$ (CONF-A) & PRESENT (15--20) & PRESENT (8--18) & \nb{04} \\
+Common shift $c$ (CONF-A) & PRESENT (8--13) & PRESENT (2--5) & \nb{04} \\
+Severity-selective λ (CONF-A) & 0 heads, ABSENT & 0 heads, ABSENT & \nb{04} \\
+Sigmoid budget κ & --- & $-0.15$ to $+0.05$: none & \nb{04} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[htbp]\centering\small
+\caption{Alternative explanation layers (\nb{05}), VAL / CONF-B. No candidate passed on both folds.}
+\begin{tabular}{lllll}
+\toprule
+Candidate & $\Delta$AUROC vs softmax & Sanity & Deletion & Stability ($\ge 0.785$) \\
+\midrule
+VarTok & $-0.006$ / $-0.011$ (fail) & seed-dependent & pass & 0.563 \\
+Kernel & $-0.002$ / $-0.0004$ & ABSENT & fail & 0.726 \\
+Sigmoid & $-0.007$ (fail) / $+0.001$ & PRESENT both & fail & 0.631 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[htbp]\centering\small
+\caption{What attention follows (\nb{07}, exploratory). Fill from Tables 7.1 and 7.8 of \nb{RESULTS\_07\_FILL\_IN.md}.}
+\begin{tabular}{llll}
+\toprule
+Property / test & Softmax: E per seed, level & Sigmoid: E per seed, level & Direction \\
+\midrule
+recency & \blank & \blank & \blank \\
+first hour & \blank & \blank & \blank \\
+current hour & \blank & \blank & \blank \\
+measurement density & \blank & \blank & \blank \\
+lab draw & \blank & \blank & \blank \\
+staleness & \blank & \blank & \blank \\
+abnormality & \blank & \blank & \blank \\
+change & \blank & \blank & \blank \\
+SOFA (joint model) & \blank & \blank & \blank \\
+\midrule
+FLAG intervention & \blank & \blank & toward / away \blank \\
+VALUE intervention & \blank & \blank & toward / away \blank \\
+\bottomrule
+\end{tabular}
+\end{table}
+\clearpage
+
+% =====================================================================================================
+\section{Claims ledger}
+\textbf{Claim (main).} In a softmax sepsis Transformer whose predictions depend on attention, hour-level attention does not track SOFA severity beyond untrained and label-shuffled networks (5/5 seeds), and under intervention shows no severity-selective redistribution in either arm.
+
+\textbf{Supporting.} (i) Competitive under a strict protocol (EXT 0.84), with RWKV shown. (ii) A matched sigmoid arm reaches almost the same AUROC with independent gates. (iii) No alternative explanation layer passed. (iv) The model does not transport to PhysioNet. (v) \nb{07}: attention follows \blank\ instead.
+
+\textbf{Soften.} ``Sigmoid tracks severity'' → only on its own DV; seed-dependent on the shared DV. ``Interpretable fix'' → ``test of alternative explanation layers''. IIA and arousal → inconclusive, appendix.
+
+\textbf{Cut.} The normaliser decides; p-value for 5/5; clinical utility; early warning; ``first'' (until the related-work search is done); named heads; ``trained = untrained''; ``attention is worse than random''; EXT ``confirmed''.
+
+% =====================================================================================================
+\section{Limitations (one bullet = one sentence in the paper)}
+\begin{itemize}
+  \item One label-shuffled network per arm sets the band; its seed variance is not estimated (stated before any v4 result).
+  \item Severity is SOFA; other definitions were tested only as sensitivity analyses (each $\le 1$ head).
+  \item Attention analyses use stays $\ge 24$ h and queries from hour 8; half of septic stays have onset before hour 4; only 39 of 800 DISCOVERY stays are septic (\nb{07} adds a septic sample: \blank).
+  \item VAL was used for model selection and for 03, 05 and 07; 07 is exploratory with internal replication only.
+  \item No evaluation restricted to hours before suspicion of infection yet (G1); no alert-burden or lead-time analysis.
+  \item Performance rises across chronological folds (0.81 → 0.83 → 0.84) without an explanation of what changed.
+  \item Baselines had 3 learning rates vs NAVI's 30 Optuna trials; RWKV is still ahead.
+  \item One cohort for the main analyses; PhysioNet replication is one seed with a partial-SOFA proxy.
+  \item Interchange (IIA) analysis inconclusive by construction of the match rule.
+\end{itemize}
+
+% =====================================================================================================
+\section{Reproducibility record}
+\begin{tabularx}{\textwidth}{lX}
+\toprule
+Notebook & Core commit of the committed run \\
+\midrule
+00 tests & \nb{808b87d} (optional rerun on the final commit) \\
+01 lecturer track & \nb{cb0235d} \\
+01b PhysioNet & \nb{d06211a} \\
+02 arms & \nb{0ee18ea} \\
+03 correlational & \nb{1f4db3c} \\
+04 causal & LOC \nb{8dcc765} (S4/S6 here), CONF-A \nb{b06e98b}, EXT \nb{e0a97b1} \\
+05 explanation layers & VAL \nb{a434bb4} → CONF-B \\
+06 benchmark & \nb{b9cc9b5} (full run currently in \nb{Run notebook 6}; move it) \\
+07 what attention follows & \blank\ (pin \nb{REPO\_REF} to this hash) \\
+\bottomrule
+\end{tabularx}
+
+% =====================================================================================================
+\section{Before submission (no new GPU work except G1/G10, which need none)}
+\begin{itemize}
+  \item P1 credentialing statement; P2 row-level outputs in tracked v2/v3/EDA notebooks; P2b \nb{git mv} the 06 run.
+  \item G1 pre-suspicion AUROC and G10 extra tables (saved scores, no GPU); G9 two-file check of the VarTok bands.
+  \item Related-work search before any ``first''; add the PDFs marked ``confirm'' in the criticism matrix.
+\end{itemize}
+
+\end{document}
